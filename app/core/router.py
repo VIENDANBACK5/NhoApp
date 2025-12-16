@@ -1,0 +1,21 @@
+import pkgutil
+from importlib import import_module
+from fastapi import APIRouter
+from app.api import healthcheck
+import app.api as root_api
+
+router = APIRouter()
+
+router.include_router(healthcheck.router)
+
+for finder, subpackage_name, is_pkg in pkgutil.iter_modules(root_api.__path__):
+    if is_pkg and subpackage_name.startswith("v"):
+        subpackage = import_module(f"{root_api.__name__}.{subpackage_name}")
+        for _, module_name, _ in pkgutil.iter_modules(subpackage.__path__):
+            api_module = import_module(f"{subpackage.__name__}.{module_name}")
+            version_router = getattr(api_module, "router", None)
+            if version_router:
+                router.include_router(
+                    version_router,
+                    prefix=f"/{subpackage_name}"
+                )

@@ -1,0 +1,943 @@
+# Kiến trúc hệ thống Backend - Ứng dụng chăm sóc người cao tuổi
+
+## 1. Kiến trúc triển khai hệ thống (System Deployment Architecture)
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              PRESENTATION LAYER                              │
+│                         (Client Applications)                                │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐   │
+│  │ Mobile App   │  │   Web App    │  │  Admin Panel │  │   Postman    │   │
+│  │  (Flutter)   │  │   (React)    │  │   (Vue.js)   │  │  /Swagger UI │   │
+│  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └──────┬───────┘   │
+└─────────┼──────────────────┼──────────────────┼──────────────────┼───────────┘
+          │                  │                  │                  │
+          └──────────────────┴──────────────────┴──────────────────┘
+                                     │
+                            HTTPS (Port 443)
+                                     │
+┌────────────────────────────────────▼─────────────────────────────────────────┐
+│                           REVERSE PROXY / LOAD BALANCER                       │
+│                               (Nginx / Traefik)                               │
+│  - SSL Termination                                                            │
+│  - Load Balancing                                                             │
+│  - Rate Limiting                                                              │
+│  - Request Routing                                                            │
+└────────────────────────────────────┬─────────────────────────────────────────┘
+                                     │
+                              HTTP (Port 8000)
+                                     │
+┌────────────────────────────────────▼─────────────────────────────────────────┐
+│                          APPLICATION SERVER                                   │
+│                         Docker Container (be1-app-1)                          │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │                      FastAPI Application                                │  │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │  │
+│  │  │  Uvicorn ASGI Server (Python 3.12)                               │  │  │
+│  │  │  - Workers: 1 (dev mode with auto-reload)                        │  │  │
+│  │  │  - Host: 0.0.0.0:8000                                            │  │  │
+│  │  └──────────────────────────────────────────────────────────────────┘  │  │
+│  │                                                                          │  │
+│  │  ┌─────────────────── Middleware Stack ─────────────────────────┐     │  │
+│  │  │  CORS → Authentication → Exception Handler → Logging          │     │  │
+│  │  └───────────────────────────────────────────────────────────────┘     │  │
+│  │                                                                          │  │
+  │  ┌─────────────────── API Routes ───────────────────────────────┐     │  │
+  │  │  /health-check                                                │     │  │
+  │  │  /api/auth/*  (Login, Register, Refresh Token)               │     │  │
+  │  │  /api/v1/*    (Diary, Note, Memory CRUD, Chat, OCR, ASR...)  │     │  │
+  │  │  /docs        (Swagger UI)                                    │     │  │
+  │  │  /openapi.json                                                │     │  │
+  │  └───────────────────────────────────────────────────────────────┘     │  │
+│  │                                                                          │  │
+  │  ┌─────────────────── Business Logic ───────────────────────────┐     │  │
+  │  │  Services: AI, OCR, ASR, Storage, Auth, User                 │     │  │
+  │  └───────────────────────────────────────────────────────────────┘     │  │
+│  │                                                                          │  │
+│  │  ┌─────────────────── Data Access ──────────────────────────────┐     │  │
+│  │  │  SQLAlchemy ORM                                               │     │  │
+│  │  │  Models: User, Diary, Memory, HealthLog, Conversation...     │     │  │
+│  │  └───────────────────────────────────────────────────────────────┘     │  │
+│  └──────────────────────────────────────────────────────────────────────────┘  │
+└────────────────────────────────────┬─────────────────────────────────────────┘
+                                     │
+                              Oracle Protocol
+                         (Wallet Authentication)
+                                     │
+┌────────────────────────────────────▼─────────────────────────────────────────┐
+│                           DATABASE LAYER                                      │
+│                    Oracle Cloud Autonomous Database                           │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │  Instance: db1_high                                                     │  │
+│  │  Location: Oracle Cloud Infrastructure (OCI)                            │  │
+│  │  Connection: Wallet (TLS/SSL - mTLS)                                    │  │
+│  │  ┌──────────────────────────────────────────────────────────────────┐  │  │
+│  │  │  Tables:                                                          │  │  │
+│  │  │  - users, user_profiles                                           │  │  │
+│  │  │  - diaries, notes, reminders, memories                            │  │  │
+│  │  │  - health_logs, conversations                                     │  │  │
+│  │  │                                                                    │  │  │
+│  │  │  Sequences & Triggers: Auto-increment IDs                         │  │  │
+│  │  └──────────────────────────────────────────────────────────────────┘  │  │
+│  └────────────────────────────────────────────────────────────────────────┘  │
+└───────────────────────────────────────────────────────────────────────────────┘
+
+┌───────────────────────────────────────────────────────────────────────────────┐
+│                          EXTERNAL SERVICES                                     │
+│  ┌────────────────────────────┐  ┌────────────────────────────┐              │
+│  │     OpenAI API             │  │   Groq API (Llama 3)       │              │
+│  │  ┌──────────────────────┐  │  │  ┌──────────────────────┐  │              │
+│  │  │ GPT-3.5-turbo        │  │  │  │ Meta ASR (Omnilingual│  │              │
+│  │  │ - Chat completion    │  │  │  │ - Speech-to-Text     │  │              │
+│  │  │ - Emotion analysis   │  │  │  │ - 1600+ languages    │  │              │
+│  │  │                      │  │  │  │                      │  │              │
+│  │  │ GPT-4o-mini          │  │  │  │ Llama 3              │  │              │
+│  │  │ - Vision OCR         │  │  │  │ - AI Analysis        │  │              │
+│  │  └──────────────────────┘  │  │  └──────────────────────┘  │              │
+│  │  HTTPS API Calls           │  │  HTTPS API Calls           │              │
+│  └────────────────────────────┘  └────────────────────────────┘              │
+│                                                                                │
+│  ┌────────────────────────────┐  ┌────────────────────────────┐              │
+│  │   Cloud Storage (Future)   │  │   Tesseract OCR (Local)    │              │
+│  │  ┌──────────────────────┐  │  │  ┌──────────────────────┐  │              │
+│  │  │ AWS S3 / MinIO       │  │  │  │ - Vietnamese OCR     │  │              │
+│  │  │ - Image storage      │  │  │  │ - English OCR        │  │              │
+│  │  │ - Audio storage      │  │  │  │ - Image to text      │  │              │
+│  │  │                      │  │  │  │                      │  │              │
+│  │  │ Currently:           │  │  │  │ Local processing     │  │              │
+│  │  │ - Base64 in DB       │  │  │  │ - Fast extraction    │  │              │
+│  │  └──────────────────────┘  │  │  └──────────────────────┘  │              │
+│  │  HTTP/S3 Protocol          │  │  System library            │              │
+│  └────────────────────────────┘  └────────────────────────────┘              │
+└───────────────────────────────────────────────────────────────────────────────┘
+
+┌───────────────────────────────────────────────────────────────────────────────┐
+│                      DATABASE MIGRATION SERVICE                                │
+│                    Docker Container (be1-alembic-1)                            │
+│  ┌─────────────────────────────────────────────────────────────────────────┐  │
+│  │  Alembic Migration Tool                                                  │  │
+│  │  - Runs once on container startup                                        │  │
+│  │  - Executes: alembic upgrade head                                        │  │
+│  │  - Migration files: alembic/versions/*.py                                │  │
+│  │  - Exits after migration complete                                        │  │
+│  └─────────────────────────────────────────────────────────────────────────┘  │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 2. Kiến trúc logic hệ thống (Logical Architecture)
+
+```
+┌────────────────────────────────────────────────────────────────────┐
+│                       3-TIER ARCHITECTURE                           │
+└────────────────────────────────────────────────────────────────────┘
+
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃  TIER 1: PRESENTATION LAYER                                       ┃
+┃  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐           ┃
+┃  │   REST API   │  │  GraphQL API │  │  WebSocket   │           ┃
+┃  │   Endpoints  │  │   (Future)   │  │   (Future)   │           ┃
+┃  └──────────────┘  └──────────────┘  └──────────────┘           ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                              │
+                              ▼
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃  TIER 2: BUSINESS LOGIC LAYER                                     ┃
+┃                                                                    ┃
+  │  ┌─────────────────────────────────────────────────────────────┐ ┃
+  │  │              Domain Services                                 │ ┃
+  │  ├─────────────────────────────────────────────────────────────┤ ┃
+  │  │  • AIService      → OpenAI/Groq integration                  │ ┃
+  │  │  • OCRService     → Tesseract image to text (vi/en)          │ ┃
+  │  │  • ASRService     → Meta ASR speech-to-text (1600+ langs)    │ ┃
+  │  │  • StorageService → File upload (image/audio) handling       │ ┃
+  │  │  • AuthService    → Authentication & Authorization           │ ┃
+  │  │  • UserService    → User management                          │ ┃
+  │  └─────────────────────────────────────────────────────────────┘ ┃
+┃                                                                    ┃
+┃  ┌─────────────────────────────────────────────────────────────┐ ┃
+┃  │              Business Rules                                  │ ┃
+┃  ├─────────────────────────────────────────────────────────────┤ ┃
+┃  │  • Emotion analysis from diary text                          │ ┃
+┃  │  • Smart reminder extraction from notes                      │ ┃
+┃  │  • Health trend analysis from logs                           │ ┃
+┃  │  • Personalized memory prompts                               │ ┃
+┃  │  • Chat context with elderly-friendly tone                   │ ┃
+┃  └─────────────────────────────────────────────────────────────┘ ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+                              │
+                              ▼
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃  TIER 3: DATA ACCESS LAYER                                        ┃
+┃                                                                    ┃
+┃  ┌─────────────────────────────────────────────────────────────┐ ┃
+┃  │              Repository Pattern (SQLAlchemy ORM)             │ ┃
+┃  ├─────────────────────────────────────────────────────────────┤ ┃
+┃  │  • UserRepository                                            │ ┃
+┃  │  • DiaryRepository                                           │ ┃
+┃  │  • MemoryRepository                                          │ ┃
+┃  │  • HealthRepository                                          │ ┃
+┃  │  • ConversationRepository                                    │ ┃
+┃  └─────────────────────────────────────────────────────────────┘ ┃
+┃                              │                                     ┃
+┃                              ▼                                     ┃
+┃  ┌─────────────────────────────────────────────────────────────┐ ┃
+┃  │              Database (Oracle Cloud)                         │ ┃
+┃  └─────────────────────────────────────────────────────────────┘ ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+```
+
+## 3. Kiến trúc microservices (Microservices Architecture - Future)
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                       API Gateway (Kong/Nginx)                   │
+│                    - Authentication                              │
+│                    - Rate Limiting                               │
+│                    - Load Balancing                              │
+└────────┬─────────────┬─────────────┬─────────────┬──────────────┘
+         │             │             │             │
+    ┌────▼────┐   ┌───▼────┐   ┌───▼────┐   ┌────▼─────┐
+    │  User   │   │ Diary  │   │  AI    │   │ Storage  │
+    │ Service │   │Service │   │Service │   │ Service  │
+    └────┬────┘   └───┬────┘   └───┬────┘   └────┬─────┘
+         │            │            │             │
+         └────────────┴────────────┴─────────────┘
+                      │
+              ┌───────▼────────┐
+              │  Message Queue │
+              │  (RabbitMQ)    │
+              └────────────────┘
+```
+
+## 4. Kiến trúc bảo mật (Security Architecture)
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                      Security Layers                             │
+└─────────────────────────────────────────────────────────────────┘
+
+  [1] Network Security
+      └─> HTTPS/TLS 1.3
+      └─> Firewall Rules
+      └─> DDoS Protection
+
+  [2] Application Security
+      └─> JWT Authentication (Bearer Token)
+      └─> Password Hashing (bcrypt)
+      └─> CORS Policy
+      └─> Rate Limiting
+      └─> Input Validation (Pydantic)
+
+  [3] Database Security
+      └─> Wallet Authentication (mTLS)
+      └─> Encrypted Connection
+      └─> SQL Injection Prevention (ORM)
+      └─> Row-level Security (user_id filtering)
+
+  [4] API Security
+      └─> API Keys (Groq, Meta ASR) in Environment Variables
+      └─> Token Expiration (Access: 30min, Refresh: 7days)
+      └─> Sensitive Data Masking in Logs
+```
+
+## 5. Luồng xử lý request chi tiết (Request Flow)
+
+### 2.1. Luồng Authentication
+
+```
+┌────────┐     POST /api/auth/login      ┌──────────────┐
+│ Client │ ──────────────────────────────>│ api_auth.py  │
+└────────┘  {username, password}          └──────┬───────┘
+                                                  │
+                                          ┌───────▼────────┐
+                                          │ AuthService    │
+                                          │ - Hash check   │
+                                          └───────┬────────┘
+                                                  │
+                                          ┌───────▼────────┐
+                                          │ Database Query │
+                                          │ SELECT * FROM  │
+                                          │ users WHERE... │
+                                          └───────┬────────┘
+                                                  │
+┌────────┐  {access_token, refresh_token}┌──────▼────────┐
+│ Client │ <──────────────────────────────│ JWT Generate  │
+└────────┘                                └───────────────┘
+```
+
+### 2.2. Luồng tạo nhật ký từ ảnh (Diary with OCR)
+
+```
+┌────────┐   POST /api/v1/diary          ┌──────────────┐
+│ Client │ ────────────────────────────> │ diaries.py   │
+└────────┘   Form Data:                  └──────┬───────┘
+             - file: image.jpg                   │
+             - auto_analyze: true                │
+                                          ┌──────▼───────┐
+                                          │ JWT Check    │
+                                          │ @login_req'd │
+                                          └──────┬───────┘
+                                                 │
+                                          ┌───────────────────┐
+                                          │ OCRService       │
+                                          │ - Tesseract OCR  │
+                                          │ - Extract vi/en  │
+                                          └───────────────────┘
+                                                 │
+                                          ┌──────▼──────────┐
+                                          │ AIService       │
+                                          │ - Analyze emotion│
+                                          └──────┬──────────┘
+                                                 │
+                                          ┌──────▼──────────┐
+                                          │ Database Insert │
+                                          │ diaries table   │
+                                          └──────┬──────────┘
+                                                 │
+┌────────┐   {id, content, emotion,...}  ┌──────▼──────────┐
+│ Client │ <─────────────────────────────│ DiaryResponse   │
+└────────┘                               └─────────────────┘
+```
+
+### 2.3. Luồng chat với AI (AI Chat)
+
+```
+┌────────┐   POST /api/v1/chat           ┌──────────────┐
+│ Client │ ────────────────────────────> │ chat.py      │
+└────────┘   {message: "Bác khỏe không?"}└──────┬───────┘
+                                                 │
+                                          ┌──────▼────────────┐
+                                          │ Load conversation │
+                                          │ history from DB   │
+                                          └──────┬────────────┘
+                                                 │
+                                          ┌──────▼────────────┐
+                                          │ Load UserProfile  │
+                                          │ (name, age, etc.) │
+                                          └──────┬────────────┘
+                                                 │
+                                          ┌────────────────────┐
+                                          │ AIService         │
+                                          │ - Build context   │
+                                          │ - Call Groq API   │
+                                          │ - Role: "cháu"    │
+                                          └────────────────────┘
+                                                 │
+                                          ┌──────▼────────────┐
+                                          │ Save conversation │
+                                          │ to Database       │
+                                          └──────┬────────────┘
+                                                 │
+┌────────┐   {reply: "Dạ, cháu đây ạ"} ┌──────▼────────────┐
+│ Client │ <────────────────────────────│ ChatResponse      │
+└────────┘                              └───────────────────┘
+```
+
+### 2.4. Luồng lưu ảnh ký ức + âm thanh (Memory with Photo & Audio)
+
+```
+┌────────┐   POST /api/v1/memory/photo  ┌──────────────┐
+│ Client │ ────────────────────────────> │ memories.py  │
+└────────┘   Form Data:                  └──────┬───────┘
+             - image: family.jpg                │
+             - audio: voice.mp3                 │
+             - content: "Cháu Bi..."            │
+             - tags: ["gia đình"]               │
+                                          ┌─────▼──────────┐
+                                          │ Validate files │
+                                          │ (image/audio)  │
+                                          └─────┬──────────┘
+                                                │
+                                          ┌─────▼──────────┐
+                                          │ StorageService │
+                                          │ - save_image() │
+                                          │ - save_audio() │
+                                          │ → Base64/S3    │
+                                          └─────┬──────────┘
+                                                │
+                                          ┌─────▼──────────┐
+                                          │ Database Insert│
+                                          │ memories table │
+                                          │ + image_url    │
+                                          │ + audio_url    │
+                                          └─────┬──────────┘
+                                                │
+┌────────┐   {id, content, image_url,    ┌─────▼──────────┐
+│ Client │   audio_url, tags...}          │ MemoryResponse │
+└────────┘ <───────────────────────────── └────────────────┘
+```
+
+## 6. Kiến trúc Containerization (Docker Architecture)
+
+```
+┌───────────────────────────────────────────────────────────────────┐
+│                    Docker Compose Stack                            │
+├───────────────────────────────────────────────────────────────────┤
+│                                                                    │
+│  ┌─────────────────────────────────────────────────────────────┐ │
+│  │  Container: be1-app-1                                        │ │
+│  │  ┌────────────────────────────────────────────────────────┐ │ │
+│  │  │  Image: be1-app (Built from Dockerfile)               │ │ │
+│  │  │  Base: python:3.12-slim                                │ │ │
+│  │  │  Port: 8000:8000                                       │ │ │
+│  │  │  Volumes:                                              │ │ │
+│  │  │    - ./app:/app (Code hot-reload)                     │ │ │
+│  │  │    - ./app/db-oci/wallet:/app/wallet (Oracle Wallet) │ │ │
+  │  │  Environment:                                          │ │ │
+  │  │    - DATABASE_URL, JWT_SECRET, GROQ_API_KEY...        │ │ │
+│  │  │  Command: uvicorn --reload --host 0.0.0.0             │ │ │
+│  │  └────────────────────────────────────────────────────────┘ │ │
+│  └─────────────────────────────────────────────────────────────┘ │
+│                                                                    │
+│  ┌─────────────────────────────────────────────────────────────┐ │
+│  │  Container: be1-alembic-1                                   │ │
+│  │  ┌────────────────────────────────────────────────────────┐ │ │
+│  │  │  Image: be1-app (Same as above)                        │ │ │
+│  │  │  Command: alembic upgrade head                         │ │ │
+│  │  │  Restart: "no" (Run once and exit)                    │ │ │
+│  │  │  Depends: None                                         │ │ │
+│  │  └────────────────────────────────────────────────────────┘ │ │
+│  └─────────────────────────────────────────────────────────────┘ │
+│                                                                    │
+│  Network: be1_default (Bridge)                                    │
+└───────────────────────────────────────────────────────────────────┘
+```
+
+## 7. Cấu trúc thư mục project (Project Structure)
+
+```
+BE1/
+├── app/
+│   ├── main.py                 # Entry point, FastAPI app
+│   ├── api/
+│   │   ├── healthcheck.py      # Health check endpoint
+│   │   └── v1/
+│   │       ├── diaries.py      # 📔 Diary CRUD + OCR
+│   │       ├── notes.py        # 📝 Smart notes
+│   │       ├── reminders.py    # ⏰ Reminders
+│   │       ├── memories.py     # 💭 Memories CRUD + Photo/Audio
+│   │       ├── health.py       # 🏥 Health logs
+│   │       ├── chat.py         # 💬 AI Chat
+│   │       ├── profile.py      # 👤 User profile
+│   │       ├── auth.py         # 🔐 Authentication
+  │       ├── users.py        # 👥 User management
+  │       ├── ocr.py          # 🖼️ OCR endpoint (Tesseract)
+  │       └── asr.py          # 🎤 ASR Speech-to-Text
+│   ├── core/
+│   │   ├── config.py           # Environment variables
+│   │   ├── database.py         # Oracle DB connection
+│   │   ├── router.py           # Auto-load routers
+│   │   └── security.py         # JWT, password hash
+│   ├── models/
+│   │   ├── model_user.py       # User, UserProfile models
+│   │   └── model_diary.py      # Diary, Note, Memory, etc.
+│   ├── schemas/
+│   │   ├── sche_user.py        # User Pydantic schemas
+│   │   ├── sche_diary.py       # Diary, Memory schemas
+│   │   └── sche_auth.py        # Login, Token schemas
+│   ├── services/
+│   │   ├── srv_ai.py           # OpenAI integration
+│   │   ├── srv_ocr.py          # OCR with OpenAI Vision
+│   │   ├── srv_storage.py      # File upload handling
+│   │   ├── srv_auth.py         # Auth business logic
+│   │   └── srv_user.py         # User business logic
+│   └── utils/
+│       ├── login_manager.py    # @login_required decorator
+│       ├── exception_handler.py # Custom exceptions
+│       └── time_utils.py       # Time helpers
+├── alembic/
+│   └── versions/               # Database migrations
+├── docker-compose.yml          # Docker setup
+├── Dockerfile                  # Container image
+├── requirements.txt            # Python dependencies
+└── .env                        # Environment variables
+```
+
+## 8. Network Diagram
+
+```
+                    Internet
+                       │
+                       │ HTTPS
+                       │
+              ┌────────▼────────┐
+              │   Reverse Proxy │
+              │  (Future: Nginx)│
+              └────────┬────────┘
+                       │ HTTP
+                       │
+              ┌────────▼────────┐
+              │  Docker Network │
+              │   (be1_default) │
+              └────────┬────────┘
+                       │
+         ┌─────────────┼─────────────┐
+         │             │             │
+    ┌────▼────┐   ┌───▼────┐   ┌───▼────────┐
+    │ be1-app │   │alembic │   │   Oracle   │
+    │  :8000  │   │ (once) │   │ Cloud DB   │
+    └─────────┘   └────────┘   │  (External)│
+                                └────────────┘
+```
+
+## 9. Deployment Flow (CI/CD - Future)
+
+```
+┌──────────────┐
+│  Developer   │
+│  git push    │
+└──────┬───────┘
+       │
+       ▼
+┌──────────────┐
+│   GitHub     │
+│  Repository  │
+└──────┬───────┘
+       │ Webhook
+       ▼
+┌──────────────┐      ┌─────────────┐
+│ GitHub       │──────→  Build Image │
+│ Actions      │      │  Docker Hub  │
+└──────┬───────┘      └──────┬──────┘
+       │                     │
+       ▼                     ▼
+┌──────────────┐      ┌─────────────┐
+│  Run Tests   │      │   Deploy    │
+│  (pytest)    │      │   Server    │
+└──────────────┘      └─────────────┘
+```
+
+## 10. Scalability Architecture (Mở rộng hệ thống)
+
+```
+┌────────────────────────────────────────────────────────────┐
+│              Load Balancer (HAProxy/Nginx)                 │
+│                   Health Check: /health-check              │
+└────────┬──────────────┬──────────────┬────────────────────┘
+         │              │              │
+    ┌────▼────┐    ┌───▼────┐    ┌───▼────┐
+    │ App Pod │    │App Pod │    │App Pod │
+    │Instance1│    │Instance2│    │Instance3│
+    └────┬────┘    └───┬────┘    └───┬────┘
+         │             │             │
+         └─────────────┴─────────────┘
+                       │
+              ┌────────▼────────┐
+              │ Connection Pool │
+              │   (SQLAlchemy)  │
+              └────────┬────────┘
+                       │
+              ┌────────▼────────┐
+              │   Oracle DB     │
+              │  (Autonomous)   │
+              └─────────────────┘
+```
+
+## 11. Data Flow trong hệ thống
+
+```
+┌──────────────────────────────────────────────────────────┐
+│                    USER ACTION                            │
+└────────────┬─────────────────────────────────────────────┘
+             │
+   ┌─────────▼─────────┐
+   │ Chụp ảnh nhật ký  │
+   └─────────┬─────────┘
+             │
+   ┌─────────▼──────────────────────────────────────┐
+   │ POST /api/v1/diary                             │
+   │ - Upload image                                 │
+   │ - JWT token trong header                       │
+   └─────────┬──────────────────────────────────────┘
+             │
+   ┌─────────▼──────────┐
+   │ Authentication     │
+   │ - Verify JWT       │
+   │ - Get user_id      │
+   └─────────┬──────────┘
+             │
+   ┌─────────▼──────────┐
+   │ OCR Processing     │
+   │ - Tesseract OCR    │
+   │ - Extract vi/en    │
+   └─────────┬──────────┘
+             │
+   ┌─────────▼──────────┐
+   │ AI Analysis        │
+   │ - Analyze emotion  │
+   │ - "vui vẻ"/"buồn"  │
+   └─────────┬──────────┘
+             │
+   ┌─────────▼──────────┐
+   │ Save to Oracle DB  │
+   │ INSERT INTO diaries│
+   └─────────┬──────────┘
+             │
+   ┌─────────▼──────────┐
+   │ Return Response    │
+   │ - Diary object     │
+   │ - Status 200       │
+   └────────────────────┘
+```
+
+## 12. Monitoring & Logging Architecture (Future)
+
+```
+┌────────────────────────────────────────────────────────────┐
+│                    Application Logs                        │
+│  ┌──────────────────────────────────────────────────────┐ │
+│  │  FastAPI App → Python Logging → stdout/stderr        │ │
+│  └────────────────────┬─────────────────────────────────┘ │
+└───────────────────────┼────────────────────────────────────┘
+                        │
+                        ▼
+         ┌──────────────────────────────┐
+         │    Log Aggregation           │
+         │    (ELK Stack / Loki)        │
+         │  - Elasticsearch             │
+         │  - Logstash                  │
+         │  - Kibana                    │
+         └──────────────┬───────────────┘
+                        │
+                        ▼
+         ┌──────────────────────────────┐
+         │    Monitoring Dashboard      │
+         │    (Grafana / Prometheus)    │
+         │  - Metrics                   │
+         │  - Alerts                    │
+         │  - Performance               │
+         └──────────────────────────────┘
+```
+
+## 13. Tech Stack
+
+| Layer              | Technology       | Purpose                      |
+| ------------------ | ---------------- | ---------------------------- |
+| **Framework**      | FastAPI          | REST API framework           |
+| **Language**       | Python 3.12+     | Backend logic                |
+| **Database**       | Oracle Cloud     | Data persistence             |
+| **ORM**            | SQLAlchemy       | Database mapping             |
+| **Migration**      | Alembic          | Schema versioning            |
+| **Authentication** | JWT              | Token-based auth             |
+| **AI**             | Groq/Llama 3     | Chat, Analysis               |
+| **OCR**            | Tesseract        | Image to text (vi/en)        |
+| **ASR**            | Meta Omnilingual | Speech-to-text (1600+ langs) |
+| **Container**      | Docker           | Deployment                   |
+| **Web Server**     | Uvicorn          | ASGI server                  |
+
+## 14. Infrastructure Components
+
+### Current Setup (Development)
+
+```
+┌─────────────────────────────────────────────────────┐
+│  Development Environment                             │
+├─────────────────────────────────────────────────────┤
+│  • Server: Local Machine / Cloud VM                 │
+│  • OS: Ubuntu Linux                                 │
+│  • Docker: 24.x                                     │
+│  • Docker Compose: 2.x                              │
+│  • Network: Bridge Network                          │
+│  • Storage: Local Volume Mounts                     │
+└─────────────────────────────────────────────────────┘
+```
+
+### Production Setup (Future)
+
+```
+┌─────────────────────────────────────────────────────┐
+│  Cloud Infrastructure (AWS/GCP/Azure/OCI)           │
+├─────────────────────────────────────────────────────┤
+│  • Container Orchestration: Kubernetes              │
+│  • Service Mesh: Istio                              │
+│  • Storage: Object Storage (S3/OCI Object Storage)  │
+│  • CDN: CloudFront / Cloudflare                     │
+│  • Database: Oracle Autonomous DB (Already Cloud)   │
+│  • Secrets: Vault / AWS Secrets Manager             │
+│  • Auto-scaling: HPA (Horizontal Pod Autoscaler)    │
+└─────────────────────────────────────────────────────┘
+```
+
+## 15. Key Features Flow
+
+### Feature 1: Nhật ký thông minh (Smart Diary)
+
+```
+Chụp ảnh → OCR (Tesseract) → Trích xuất text (vi/en) → AI phân tích cảm xúc (Groq) → Lưu DB
+```
+
+### Feature 2: Chat AI
+
+```
+Người dùng hỏi → Load context (profile + history) → Groq/Llama 3 chat → Lưu conversation → Trả lời
+```
+
+### Feature 3: Ảnh ký ức (Memory Album)
+
+```
+Upload ảnh + audio → Storage service → Base64/S3 → Lưu URLs vào DB → CRUD operations
+- CREATE: POST /memory (text) | POST /memory/photo_audio (with files)
+- READ: GET /memory (list) | GET /memory/{id} (single)
+- UPDATE: PUT /memory/{id} (content/tags)
+- DELETE: DELETE /memory/{id}
+```
+
+### Feature 4: Nhắc nhở thông minh (Smart Reminder)
+
+```
+Ghi chú "uống thuốc lúc 8h" → AI extract datetime → Tạo reminder → Push notification (TODO)
+```
+
+### Feature 5: Phân tích sức khỏe (Health Insights)
+
+```
+Nhập logs (huyết áp, đường huyết) → AI phân tích xu hướng → Đưa ra khuyến nghị
+```
+
+### Feature 6: Speech-to-Text (ASR)
+
+```
+Upload audio file → Meta Omnilingual ASR → Transcribe text (1600+ languages)
+- Single file: POST /asr/transcribe
+- Batch: POST /asr/transcribe/batch
+- Supported: vie_Latn, eng_Latn, and 1600+ more
+```
+
+## 16. High Availability Architecture (Future)
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                         Region 1 (Primary)                   │
+│  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐   │
+│  │   App Node 1  │  │   App Node 2  │  │   App Node 3  │   │
+│  └───────┬───────┘  └───────┬───────┘  └───────┬───────┘   │
+│          └──────────────────┴──────────────────┘            │
+│                              │                               │
+│                    ┌─────────▼─────────┐                    │
+│                    │   Oracle DB       │                    │
+│                    │   (Primary)       │                    │
+│                    └─────────┬─────────┘                    │
+└──────────────────────────────┼──────────────────────────────┘
+                               │ Data Replication
+┌──────────────────────────────▼──────────────────────────────┐
+│                         Region 2 (Standby)                   │
+│                    ┌─────────────────┐                       │
+│                    │   Oracle DB     │                       │
+│                    │   (Standby)     │                       │
+│                    └─────────────────┘                       │
+└──────────────────────────────────────────────────────────────┘
+```
+
+## 17. Security Flow
+
+```
+Request → CORS Check → JWT Verify → Rate Limit → Business Logic → Response
+```
+
+## 18. Database Schema (Entity Relationship)
+
+```
+┌─────────────┐
+│    users    │
+├─────────────┤
+│ id (PK)     │───┐
+│ username    │   │
+│ email       │   │
+│ password_h  │   │
+│ created_at  │   │
+└─────────────┘   │
+                  │ 1:1
+                  ├──────────────> ┌─────────────────┐
+                  │                │  user_profiles   │
+                  │                ├─────────────────┤
+                  │                │ id (PK)          │
+                  │                │ user_id (FK)     │
+                  │                │ full_name        │
+                  │                │ age, gender      │
+                  │                └─────────────────┘
+                  │
+                  │ 1:N
+                  ├──────────────> ┌─────────────────┐
+                  │                │    diaries       │
+                  │                ├─────────────────┤
+                  │                │ id (PK)          │
+                  │                │ user_id (FK)     │
+                  │                │ content          │
+                  │                │ emotion          │
+                  │                │ image_url        │
+                  │                └─────────────────┘
+                  │
+                  │ 1:N
+                  ├──────────────> ┌─────────────────┐
+                  │                │    memories      │
+                  │                ├─────────────────┤
+                  │                │ id (PK)          │
+                  │                │ user_id (FK)     │
+                  │                │ content          │
+                  │                │ image_url        │
+                  │                │ audio_url        │
+                  │                │ tags (JSON)      │
+                  │                └─────────────────┘
+                  │
+                  │ 1:N
+                  ├──────────────> ┌─────────────────┐
+                  │                │   health_logs    │
+                  │                ├─────────────────┤
+                  │                │ id (PK)          │
+                  │                │ user_id (FK)     │
+                  │                │ log_type         │
+                  │                │ value            │
+                  │                └─────────────────┘
+                  │
+                  │ 1:N
+                  ├──────────────> ┌─────────────────┐
+                  │                │  conversations   │
+                  │                ├─────────────────┤
+                  │                │ id (PK)          │
+                  │                │ user_id (FK)     │
+                  │                │ messages (JSON)  │
+                  │                └─────────────────┘
+                  │
+                  │ 1:N
+                  └──────────────> ┌─────────────────┐
+                                   │     notes        │
+                                   ├─────────────────┤
+                                   │ id (PK)          │
+                                   │ user_id (FK)     │
+                                   │ content          │
+                                   │ category         │
+                                   │ priority         │
+                                   └────────┬────────┘
+                                            │ 1:N
+                                            │
+                                            ▼
+                                   ┌─────────────────┐
+                                   │   reminders      │
+                                   ├─────────────────┤
+                                   │ id (PK)          │
+                                   │ user_id (FK)     │
+                                   │ note_id (FK)     │
+                                   │ remind_at        │
+                                   │ is_completed     │
+                                   └─────────────────┘
+```
+
+## 19. API Architecture (RESTful Design)
+
+```sql
+users (id, username, email, password_hash, ...)
+  └─> user_profiles (user_id, full_name, age, ...)
+  └─> diaries (user_id, content, emotion, image_url, ...)
+  └─> notes (user_id, content, category, ...)
+  └─> reminders (user_id, title, remind_at, ...)
+  └─> memories (user_id, content, image_url, audio_url, tags, ...)
+  └─> health_logs (user_id, log_type, value, ...)
+  └─> conversations (user_id, messages, ...)
+```
+
+```
+┌────────────────────────────────────────────────────────────┐
+│                    REST API Endpoints                       │
+├────────────────────────────────────────────────────────────┤
+│  Resource-based URLs                                        │
+│  HTTP Methods: GET, POST, PUT, DELETE                      │
+│  Status Codes: 200, 201, 400, 401, 404, 500               │
+│  Content-Type: application/json                            │
+└────────────────────────────────────────────────────────────┘
+
+Versioning Strategy:
+  /api/v1/*  → Current stable version
+  /api/v2/*  → Future version (breaking changes)
+
+Authentication:
+  Header: Authorization: Bearer {jwt_token}
+
+Response Format:
+  Success: { "http_code": 200, "data": {...}, "message": "OK" }
+  Error:   { "http_code": 400, "detail": "Error message" }
+```
+
+---
+
+## Tóm tắt kiến trúc hệ thống
+
+### ✅ Đặc điểm chính:
+
+**1. Architecture Pattern**
+
+- 3-Tier Architecture (Presentation → Business Logic → Data Access)
+- Repository Pattern với ORM (SQLAlchemy)
+- Service-Oriented Design
+- Microservices-ready (có thể tách thành nhiều service độc lập)
+
+**3. Technology Stack**
+
+- Backend Framework: FastAPI (Python 3.12)
+- Database: Oracle Cloud Autonomous Database
+- ORM: SQLAlchemy 2.x
+- Migration: Alembic
+- Authentication: JWT (JSON Web Token)
+- AI Integration: Groq API (Llama 3) for chat & analysis
+- OCR: Tesseract (Vietnamese/English)
+- ASR: Meta Omnilingual ASR (1600+ languages)
+- Containerization: Docker + Docker Compose
+- Web Server: Uvicorn (ASGI)
+
+**3. Infrastructure**
+
+- Container Runtime: Docker
+- Database Connection: Oracle Wallet (mTLS)
+- Current Environment: Development (single instance)
+- Future Scalability: Kubernetes, Load Balancer, Multi-region
+
+**4. Security**
+
+- Network: HTTPS/TLS
+- Application: JWT, Password Hashing (bcrypt), CORS, Rate Limiting
+- Database: Wallet Authentication, Encrypted Connection, ORM Protection
+- API: Environment Variables for Secrets, Token Expiration
+
+**6. Key Features**
+
+- 📔 Nhật ký thông minh với OCR (Tesseract - vi/en)
+- 💬 AI Chat với context cá nhân hóa (Groq/Llama 3)
+- 💭 Album ảnh ký ức kèm âm thanh chú thích (CRUD đầy đủ)
+- ⏰ Nhắc nhở thông minh tự động từ ghi chú
+- 🎤 Speech-to-Text (Meta ASR - 1600+ ngôn ngữ)
+- 🏥 Phân tích xu hướng sức khỏe với AI insights
+- 👤 Quản lý profile người dùng đầy đủ
+
+**6. Scalability & Reliability**
+
+- Horizontal Scaling: Load Balancer + Multiple App Instances
+- Database: Oracle Autonomous (auto-scaling, self-patching)
+- Caching: Redis (Future)
+- CDN: Static assets (Future)
+- Monitoring: Logging, Metrics, Alerts (Future)
+
+**7. Development Workflow**
+
+- Version Control: Git
+- Code Organization: Modular structure (API → Service → Model)
+- Testing: Pytest (Future)
+- CI/CD: GitHub Actions (Future)
+- Documentation: Swagger UI (OpenAPI)
+
+### 📊 System Capacity (Current)
+
+- Concurrent Users: ~50-100 (single instance)
+- Database: Oracle Cloud (auto-scaling)
+- Response Time: <500ms (average)
+- Availability: 99.5% (development)
+
+### 🚀 Future Roadmap
+
+- [ ] Kubernetes deployment
+- [ ] Redis caching layer
+- [ ] Message queue (RabbitMQ/Kafka)
+- [ ] WebSocket for real-time features
+- [ ] GraphQL API
+- [ ] Microservices split
+- [ ] Multi-region deployment
+- [ ] CDN integration
+- [ ] Advanced monitoring (Prometheus + Grafana)
